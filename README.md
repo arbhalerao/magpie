@@ -1,6 +1,6 @@
 # magpie
 
-Gossip-based cluster membership in Go, based on SWIM.
+An implementation of [SWIM](https://www.cs.cornell.edu/projects/Quicksilver/public_pdfs/SWIM.pdf) in Go.
 
 Work in progress.
 
