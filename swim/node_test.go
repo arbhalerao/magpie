@@ -91,3 +91,29 @@ func TestStoppedPeerIsSuspected(t *testing.T) {
 	eventually(t, time.Second, func() bool { return stateOf(nodes[0], "n1") == Suspect },
 		"n0 never suspected n1")
 }
+
+func TestIndirectProbeSurvivesBrokenLink(t *testing.T) {
+	net := transport.NewNetwork(1)
+	nodes := newCluster(t, net, 5, testConfig)
+	net.Partition([]string{"n0"}, []string{"n1"})
+
+	time.Sleep(600 * time.Millisecond)
+	for _, nd := range nodes {
+		for _, e := range drain(nd) {
+			t.Fatalf("%s: %v %s", nd.cfg.ID, e.Event, e.Member.ID)
+		}
+	}
+}
+
+func TestBrokenLinkWithoutIndirectProbes(t *testing.T) {
+	net := transport.NewNetwork(1)
+	nodes := newCluster(t, net, 5, func(id string) Config {
+		c := testConfig(id)
+		c.IndirectChecks = 0
+		return c
+	})
+	net.Partition([]string{"n0"}, []string{"n1"})
+
+	eventually(t, time.Second, func() bool { return stateOf(nodes[0], "n1") == Suspect },
+		"n0 never suspected n1 without indirect probes")
+}

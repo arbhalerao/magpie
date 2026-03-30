@@ -26,6 +26,11 @@ func DefaultConfig(id string) Config {
 	}
 }
 
+type relay struct {
+	addr string
+	seq  uint32
+}
+
 type MemberEvent struct {
 	Event  Event
 	Member Member
@@ -41,6 +46,7 @@ type Node struct {
 	rng     *rand.Rand
 	seq     uint32
 	pending map[uint32]chan struct{}
+	relays  map[uint32]relay
 
 	stop     chan struct{}
 	stopOnce sync.Once
@@ -55,6 +61,7 @@ func New(cfg Config, tr transport.Transport) *Node {
 		events:  make(chan MemberEvent, 256),
 		rng:     rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())),
 		pending: map[uint32]chan struct{}{},
+		relays:  map[uint32]relay{},
 		stop:    make(chan struct{}),
 	}
 }
@@ -96,9 +103,24 @@ func (n *Node) handle(m Message, from string) {
 	switch m.Type {
 	case MsgPing:
 		n.send(from, Message{Type: MsgAck, Seq: m.Seq, From: n.cfg.ID})
+	case MsgPingReq:
+		n.relayPing(m, from)
 	case MsgAck:
 		n.ack(m.Seq)
 	}
+}
+
+func (n *Node) relayPing(m Message, from string) {
+	seq := n.nextSeq()
+	n.mu.Lock()
+	n.relays[seq] = relay{addr: from, seq: m.Seq}
+	n.mu.Unlock()
+	time.AfterFunc(n.cfg.ProbeInterval, func() {
+		n.mu.Lock()
+		delete(n.relays, seq)
+		n.mu.Unlock()
+	})
+	n.send(m.TargetAddr, Message{Type: MsgPing, Seq: seq, From: n.cfg.ID})
 }
 
 func (n *Node) probeLoop() {
@@ -132,6 +154,19 @@ func (n *Node) nextTarget() (Member, bool) {
 	return candidates[n.rng.IntN(len(candidates))], true
 }
 
+func (n *Node) helpers(target string, k int) []Member {
+	var out []Member
+	for _, m := range n.table.Members() {
+		if m.ID != n.cfg.ID && m.ID != target && m.State == Alive {
+			out = append(out, m)
+		}
+	}
+	n.mu.Lock()
+	n.rng.Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
+	n.mu.Unlock()
+	return out[:min(k, len(out))]
+}
+
 func (n *Node) probe(m Member) {
 	seq := n.nextSeq()
 	acked := n.await(seq)
@@ -139,6 +174,14 @@ func (n *Node) probe(m Member) {
 
 	n.send(m.Addr, Message{Type: MsgPing, Seq: seq, From: n.cfg.ID})
 	if n.wait(acked, n.cfg.ProbeTimeout) || n.stopped() {
+		return
+	}
+
+	helpers := n.helpers(m.ID, n.cfg.IndirectChecks)
+	for _, h := range helpers {
+		n.send(h.Addr, Message{Type: MsgPingReq, Seq: seq, From: n.cfg.ID, Target: m.ID, TargetAddr: m.Addr})
+	}
+	if len(helpers) > 0 && (n.wait(acked, n.cfg.ProbeInterval-n.cfg.ProbeTimeout) || n.stopped()) {
 		return
 	}
 	n.apply(Update{ID: m.ID, Addr: m.Addr, State: Suspect, Incarnation: m.Incarnation})
@@ -187,12 +230,19 @@ func (n *Node) forget(seq uint32) {
 
 func (n *Node) ack(seq uint32) {
 	n.mu.Lock()
-	defer n.mu.Unlock()
-	if ch, ok := n.pending[seq]; ok {
+	ch, mine := n.pending[seq]
+	r, relayed := n.relays[seq]
+	delete(n.relays, seq)
+	n.mu.Unlock()
+
+	if mine {
 		select {
 		case ch <- struct{}{}:
 		default:
 		}
+	}
+	if relayed {
+		n.send(r.addr, Message{Type: MsgAck, Seq: r.seq, From: n.cfg.ID})
 	}
 }
 
