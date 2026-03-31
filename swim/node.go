@@ -15,6 +15,7 @@ type Config struct {
 	ProbeTimeout   time.Duration
 	IndirectChecks int
 	SuspicionMult  int
+	RetransmitMult int
 }
 
 func DefaultConfig(id string) Config {
@@ -24,6 +25,7 @@ func DefaultConfig(id string) Config {
 		ProbeTimeout:   500 * time.Millisecond,
 		IndirectChecks: 3,
 		SuspicionMult:  4,
+		RetransmitMult: 4,
 	}
 }
 
@@ -41,6 +43,7 @@ type Node struct {
 	cfg    Config
 	tr     transport.Transport
 	table  *Table
+	gossip *queue
 	events chan MemberEvent
 
 	mu      sync.Mutex
@@ -62,6 +65,7 @@ func New(cfg Config, tr transport.Transport) *Node {
 		cfg:     cfg,
 		tr:      tr,
 		table:   NewTable(cfg.ID, tr.LocalAddr(), time.Now()),
+		gossip:  newQueue(),
 		events:  make(chan MemberEvent, 256),
 		rng:     rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())),
 		pending: map[uint32]chan struct{}{},
@@ -105,6 +109,9 @@ func (n *Node) recvLoop() {
 		m, err := Decode(p.Data)
 		if err != nil {
 			continue
+		}
+		for _, u := range m.Updates {
+			n.apply(u)
 		}
 		n.handle(m, p.From)
 	}
@@ -229,7 +236,10 @@ func (n *Node) probe(m Member) {
 }
 
 func (n *Node) apply(u Update) Event {
-	ev, _ := n.table.Apply(u, time.Now())
+	ev, out := n.table.Apply(u, time.Now())
+	if ev != EventNone {
+		n.gossip.push(out)
+	}
 	switch ev {
 	case EventNone:
 	case EventSuspect:
@@ -273,22 +283,32 @@ func (n *Node) cancelSuspicion(id string) {
 	}
 }
 
-func (n *Node) suspicionTimeout() time.Duration {
+func (n *Node) live() int {
 	live := 0
 	for _, m := range n.table.Members() {
-		if m.State == Alive || m.State == Suspect {
+		if probeable(m) {
 			live++
 		}
 	}
-	scale := math.Max(1, math.Log10(float64(live)))
+	return live
+}
+
+func (n *Node) suspicionTimeout() time.Duration {
+	scale := math.Max(1, math.Log10(float64(n.live())))
 	return time.Duration(float64(n.cfg.SuspicionMult) * scale * float64(n.cfg.ProbeInterval))
 }
 
+func (n *Node) retransmitLimit() int {
+	return n.cfg.RetransmitMult * int(math.Ceil(math.Log10(float64(n.live()+1))))
+}
+
 func (n *Node) send(addr string, m Message) {
-	b, _, err := Encode(m, MaxPacketSize)
+	m.Updates = n.gossip.ordered()
+	b, packed, err := Encode(m, MaxPacketSize)
 	if err != nil {
 		return
 	}
+	n.gossip.markSent(m.Updates[:packed], n.retransmitLimit())
 	n.tr.Send(addr, b)
 }
 

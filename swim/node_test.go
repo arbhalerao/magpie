@@ -15,6 +15,7 @@ func testConfig(id string) Config {
 		ProbeTimeout:   10 * time.Millisecond,
 		IndirectChecks: 3,
 		SuspicionMult:  2,
+		RetransmitMult: 4,
 	}
 }
 
@@ -239,4 +240,41 @@ func TestNoTargetsWhenAlone(t *testing.T) {
 	if m, ok := nd.nextTarget(); ok {
 		t.Fatalf("got target %s with no peers", m.ID)
 	}
+}
+
+func TestSuspectedNodeRefutes(t *testing.T) {
+	nodes := newCluster(t, transport.NewNetwork(1), 3, func(id string) Config {
+		c := testConfig(id)
+		c.SuspicionMult = 10
+		return c
+	})
+	nodes[0].apply(Update{ID: "n1", Addr: "n1", State: Suspect, Incarnation: 0})
+
+	eventually(t, time.Second, func() bool {
+		m, _ := nodes[0].table.Get("n1")
+		return m.State == Alive && m.Incarnation >= 1
+	}, "n1 never refuted the suspicion")
+}
+
+func TestPacketLossDoesNotKillHealthyNodes(t *testing.T) {
+	net := transport.NewNetwork(3)
+	nodes := newCluster(t, net, 10, func(id string) Config {
+		c := testConfig(id)
+		c.SuspicionMult = 5
+		return c
+	})
+	net.SetLoss(0.1)
+	time.Sleep(2 * time.Second)
+	net.SetLoss(0)
+
+	eventually(t, 2*time.Second, func() bool {
+		for _, nd := range nodes {
+			for _, m := range nd.Members() {
+				if m.State != Alive {
+					return false
+				}
+			}
+		}
+		return true
+	}, "cluster did not settle back to all alive after loss stopped")
 }
