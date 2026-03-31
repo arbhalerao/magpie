@@ -49,6 +49,8 @@ type Node struct {
 	pending map[uint32]chan struct{}
 	relays  map[uint32]relay
 	timers  map[string]*time.Timer
+	order   []string
+	next    int
 
 	stop     chan struct{}
 	stopOnce sync.Once
@@ -148,19 +150,49 @@ func (n *Node) probeLoop() {
 	}
 }
 
+func probeable(m Member) bool {
+	return m.State == Alive || m.State == Suspect
+}
+
 func (n *Node) nextTarget() (Member, bool) {
-	var candidates []Member
-	for _, m := range n.table.Members() {
-		if m.ID != n.cfg.ID && (m.State == Alive || m.State == Suspect) {
-			candidates = append(candidates, m)
-		}
-	}
-	if len(candidates) == 0 {
-		return Member{}, false
-	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return candidates[n.rng.IntN(len(candidates))], true
+	rebuilt := false
+	for {
+		if n.next >= len(n.order) {
+			if rebuilt {
+				return Member{}, false
+			}
+			n.reshuffle()
+			rebuilt = true
+			continue
+		}
+		id := n.order[n.next]
+		n.next++
+		if m, ok := n.table.Get(id); ok && probeable(m) {
+			return m, true
+		}
+	}
+}
+
+func (n *Node) reshuffle() {
+	n.order = n.order[:0]
+	for _, m := range n.table.Members() {
+		if m.ID != n.cfg.ID && probeable(m) {
+			n.order = append(n.order, m.ID)
+		}
+	}
+	n.rng.Shuffle(len(n.order), func(i, j int) { n.order[i], n.order[j] = n.order[j], n.order[i] })
+	n.next = 0
+}
+
+func (n *Node) addToOrder(id string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	pos := n.next + n.rng.IntN(len(n.order)-n.next+1)
+	n.order = append(n.order, "")
+	copy(n.order[pos+1:], n.order[pos:])
+	n.order[pos] = id
 }
 
 func (n *Node) helpers(target string, k int) []Member {
@@ -202,6 +234,9 @@ func (n *Node) apply(u Update) Event {
 	case EventNone:
 	case EventSuspect:
 		n.startSuspicion(u)
+	case EventJoin, EventRecover:
+		n.cancelSuspicion(u.ID)
+		n.addToOrder(u.ID)
 	default:
 		n.cancelSuspicion(u.ID)
 	}

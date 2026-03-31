@@ -182,3 +182,61 @@ func TestSuspicionTimeoutGrowsWithCluster(t *testing.T) {
 		t.Fatalf("timeout for 100 members = %v, want %v", big, 2*small)
 	}
 }
+
+func TestProbeOrderVisitsEveryMemberOncePerRound(t *testing.T) {
+	net := transport.NewNetwork(1)
+	tr, _ := net.Listen("self")
+	nd := New(testConfig("self"), tr)
+	for i := range 5 {
+		nd.apply(Update{ID: fmt.Sprintf("p%d", i), State: Alive})
+	}
+	nd.apply(Update{ID: "gone", State: Alive})
+	nd.apply(Update{ID: "gone", State: Dead})
+
+	for round := range 3 {
+		seen := map[string]bool{}
+		for range 5 {
+			m, ok := nd.nextTarget()
+			if !ok {
+				t.Fatal("no target")
+			}
+			if m.ID == "gone" || m.ID == "self" {
+				t.Fatalf("probed %s", m.ID)
+			}
+			if seen[m.ID] {
+				t.Fatalf("round %d probed %s twice", round, m.ID)
+			}
+			seen[m.ID] = true
+		}
+	}
+}
+
+func TestNewMemberProbedInCurrentRound(t *testing.T) {
+	net := transport.NewNetwork(1)
+	tr, _ := net.Listen("self")
+	nd := New(testConfig("self"), tr)
+	for i := range 4 {
+		nd.apply(Update{ID: fmt.Sprintf("p%d", i), State: Alive})
+	}
+	for range 4 {
+		nd.nextTarget()
+	}
+	nd.nextTarget()
+
+	nd.apply(Update{ID: "late", State: Alive})
+	for range 4 {
+		if m, _ := nd.nextTarget(); m.ID == "late" {
+			return
+		}
+	}
+	t.Fatal("new member was not probed in the round it joined")
+}
+
+func TestNoTargetsWhenAlone(t *testing.T) {
+	net := transport.NewNetwork(1)
+	tr, _ := net.Listen("self")
+	nd := New(testConfig("self"), tr)
+	if m, ok := nd.nextTarget(); ok {
+		t.Fatalf("got target %s with no peers", m.ID)
+	}
+}
