@@ -117,3 +117,68 @@ func TestBrokenLinkWithoutIndirectProbes(t *testing.T) {
 	eventually(t, time.Second, func() bool { return stateOf(nodes[0], "n1") == Suspect },
 		"n0 never suspected n1 without indirect probes")
 }
+
+func TestCrashedNodeDeclaredDeadEverywhere(t *testing.T) {
+	nodes := newCluster(t, transport.NewNetwork(1), 10, testConfig)
+	nodes[9].Stop()
+
+	eventually(t, 5*time.Second, func() bool {
+		for _, nd := range nodes[:9] {
+			if stateOf(nd, "n9") != Dead {
+				return false
+			}
+		}
+		return true
+	}, "not every node declared n9 dead")
+
+	for _, nd := range nodes[:9] {
+		for id := range 9 {
+			if s := stateOf(nd, fmt.Sprintf("n%d", id)); s != Alive {
+				t.Fatalf("%s sees n%d as %v", nd.cfg.ID, id, s)
+			}
+		}
+	}
+}
+
+func TestSuspicionCancelledByNewerAlive(t *testing.T) {
+	net := transport.NewNetwork(1)
+	tr, _ := net.Listen("n0")
+	nd := New(testConfig("n0"), tr)
+	defer nd.Stop()
+
+	nd.apply(Update{ID: "n1", Addr: "n1", State: Alive, Incarnation: 1})
+	nd.apply(Update{ID: "n1", Addr: "n1", State: Suspect, Incarnation: 1})
+	nd.apply(Update{ID: "n1", Addr: "n1", State: Alive, Incarnation: 2})
+
+	time.Sleep(4 * nd.suspicionTimeout())
+	if s := stateOf(nd, "n1"); s != Alive {
+		t.Fatalf("n1 is %v after refuting", s)
+	}
+}
+
+func TestSuspicionTimesOut(t *testing.T) {
+	net := transport.NewNetwork(1)
+	tr, _ := net.Listen("n0")
+	nd := New(testConfig("n0"), tr)
+	defer nd.Stop()
+
+	nd.apply(Update{ID: "n1", Addr: "n1", State: Alive, Incarnation: 1})
+	nd.apply(Update{ID: "n1", Addr: "n1", State: Suspect, Incarnation: 1})
+
+	eventually(t, time.Second, func() bool { return stateOf(nd, "n1") == Dead },
+		"suspect was never declared dead")
+}
+
+func TestSuspicionTimeoutGrowsWithCluster(t *testing.T) {
+	net := transport.NewNetwork(1)
+	tr, _ := net.Listen("self")
+	nd := New(testConfig("self"), tr)
+
+	small := nd.suspicionTimeout()
+	for i := range 99 {
+		nd.table.Apply(Update{ID: fmt.Sprintf("p%d", i), State: Alive}, time.Now())
+	}
+	if big := nd.suspicionTimeout(); big != 2*small {
+		t.Fatalf("timeout for 100 members = %v, want %v", big, 2*small)
+	}
+}

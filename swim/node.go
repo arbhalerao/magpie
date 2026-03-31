@@ -1,6 +1,7 @@
 package swim
 
 import (
+	"math"
 	"math/rand/v2"
 	"sync"
 	"time"
@@ -47,6 +48,7 @@ type Node struct {
 	seq     uint32
 	pending map[uint32]chan struct{}
 	relays  map[uint32]relay
+	timers  map[string]*time.Timer
 
 	stop     chan struct{}
 	stopOnce sync.Once
@@ -62,6 +64,7 @@ func New(cfg Config, tr transport.Transport) *Node {
 		rng:     rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())),
 		pending: map[uint32]chan struct{}{},
 		relays:  map[uint32]relay{},
+		timers:  map[string]*time.Timer{},
 		stop:    make(chan struct{}),
 	}
 }
@@ -77,6 +80,12 @@ func (n *Node) Stop() {
 		close(n.stop)
 		n.tr.Close()
 		n.wg.Wait()
+		n.mu.Lock()
+		for id, t := range n.timers {
+			t.Stop()
+			delete(n.timers, id)
+		}
+		n.mu.Unlock()
 	})
 }
 
@@ -189,6 +198,13 @@ func (n *Node) probe(m Member) {
 
 func (n *Node) apply(u Update) Event {
 	ev, _ := n.table.Apply(u, time.Now())
+	switch ev {
+	case EventNone:
+	case EventSuspect:
+		n.startSuspicion(u)
+	default:
+		n.cancelSuspicion(u.ID)
+	}
 	if ev != EventNone {
 		m, _ := n.table.Get(u.ID)
 		select {
@@ -197,6 +213,40 @@ func (n *Node) apply(u Update) Event {
 		}
 	}
 	return ev
+}
+
+func (n *Node) startSuspicion(u Update) {
+	if n.stopped() {
+		return
+	}
+	dead := Update{ID: u.ID, Addr: u.Addr, State: Dead, Incarnation: u.Incarnation}
+	t := time.AfterFunc(n.suspicionTimeout(), func() { n.apply(dead) })
+	n.mu.Lock()
+	if old, ok := n.timers[u.ID]; ok {
+		old.Stop()
+	}
+	n.timers[u.ID] = t
+	n.mu.Unlock()
+}
+
+func (n *Node) cancelSuspicion(id string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if t, ok := n.timers[id]; ok {
+		t.Stop()
+		delete(n.timers, id)
+	}
+}
+
+func (n *Node) suspicionTimeout() time.Duration {
+	live := 0
+	for _, m := range n.table.Members() {
+		if m.State == Alive || m.State == Suspect {
+			live++
+		}
+	}
+	scale := math.Max(1, math.Log10(float64(live)))
+	return time.Duration(float64(n.cfg.SuspicionMult) * scale * float64(n.cfg.ProbeInterval))
 }
 
 func (n *Node) send(addr string, m Message) {
