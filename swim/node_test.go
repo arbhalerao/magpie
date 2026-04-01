@@ -1,6 +1,7 @@
 package swim
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ func testConfig(id string) Config {
 		IndirectChecks: 3,
 		SuspicionMult:  2,
 		RetransmitMult: 4,
+		SyncInterval:   200 * time.Millisecond,
 	}
 }
 
@@ -277,4 +279,82 @@ func TestPacketLossDoesNotKillHealthyNodes(t *testing.T) {
 		}
 		return true
 	}, "cluster did not settle back to all alive after loss stopped")
+}
+
+func TestDeathReachesNodeThatNeverProbes(t *testing.T) {
+	nodes := newCluster(t, transport.NewNetwork(1), 10, func(id string) Config {
+		c := testConfig(id)
+		if id == "n0" {
+			c.ProbeInterval = time.Hour
+		}
+		return c
+	})
+	nodes[9].Stop()
+
+	eventually(t, 5*time.Second, func() bool { return stateOf(nodes[0], "n9") == Dead },
+		"n0 never heard that n9 died")
+}
+
+func startNode(t *testing.T, net *transport.Network, id string, cfg func(string) Config) *Node {
+	t.Helper()
+	tr, err := net.Listen(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nd := New(cfg(id), tr)
+	nd.Start()
+	t.Cleanup(nd.Stop)
+	return nd
+}
+
+func allAgree(nodes []*Node, want map[string]State) bool {
+	for _, nd := range nodes {
+		for id, s := range want {
+			if stateOf(nd, id) != s {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func TestJoinThroughSeed(t *testing.T) {
+	net := transport.NewNetwork(1)
+	nodes := []*Node{startNode(t, net, "n0", testConfig)}
+	for i := 1; i < 5; i++ {
+		nd := startNode(t, net, fmt.Sprintf("n%d", i), testConfig)
+		if err := nd.Join([]string{"n0"}, time.Second); err != nil {
+			t.Fatal(err)
+		}
+		nodes = append(nodes, nd)
+	}
+
+	want := map[string]State{"n0": Alive, "n1": Alive, "n2": Alive, "n3": Alive, "n4": Alive}
+	eventually(t, 3*time.Second, func() bool { return allAgree(nodes, want) },
+		"nodes never agreed on membership after joining")
+}
+
+func TestJoinTimesOutWithoutSeed(t *testing.T) {
+	nd := startNode(t, transport.NewNetwork(1), "n0", testConfig)
+	if err := nd.Join([]string{"nobody"}, 100*time.Millisecond); !errors.Is(err, ErrJoinTimeout) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRejoinAfterCrash(t *testing.T) {
+	net := transport.NewNetwork(1)
+	nodes := newCluster(t, net, 5, testConfig)
+	nodes[4].Stop()
+	eventually(t, 5*time.Second, func() bool { return allAgree(nodes[:4], map[string]State{"n4": Dead}) },
+		"n4 was never declared dead")
+
+	back := startNode(t, net, "n4", testConfig)
+	if err := back.Join([]string{"n0"}, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 3*time.Second, func() bool { return allAgree(nodes[:4], map[string]State{"n4": Alive}) },
+		"n4 never came back after rejoining")
+	if back.table.Self().Incarnation == 0 {
+		t.Fatal("rejoined node did not bump its incarnation past the dead record")
+	}
 }

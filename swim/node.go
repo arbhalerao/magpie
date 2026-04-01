@@ -1,6 +1,7 @@
 package swim
 
 import (
+	"errors"
 	"math"
 	"math/rand/v2"
 	"sync"
@@ -9,6 +10,8 @@ import (
 	"github.com/arbhalerao/magpie/transport"
 )
 
+var ErrJoinTimeout = errors.New("swim: no seed answered before the join timeout")
+
 type Config struct {
 	ID             string
 	ProbeInterval  time.Duration
@@ -16,6 +19,7 @@ type Config struct {
 	IndirectChecks int
 	SuspicionMult  int
 	RetransmitMult int
+	SyncInterval   time.Duration
 }
 
 func DefaultConfig(id string) Config {
@@ -26,6 +30,7 @@ func DefaultConfig(id string) Config {
 		IndirectChecks: 3,
 		SuspicionMult:  4,
 		RetransmitMult: 4,
+		SyncInterval:   30 * time.Second,
 	}
 }
 
@@ -55,6 +60,9 @@ type Node struct {
 	order   []string
 	next    int
 
+	joined   chan struct{}
+	joinOnce sync.Once
+
 	stop     chan struct{}
 	stopOnce sync.Once
 	wg       sync.WaitGroup
@@ -71,6 +79,7 @@ func New(cfg Config, tr transport.Transport) *Node {
 		pending: map[uint32]chan struct{}{},
 		relays:  map[uint32]relay{},
 		timers:  map[string]*time.Timer{},
+		joined:  make(chan struct{}),
 		stop:    make(chan struct{}),
 	}
 }
@@ -79,6 +88,34 @@ func (n *Node) Start() {
 	n.wg.Add(2)
 	go n.recvLoop()
 	go n.probeLoop()
+	if n.cfg.SyncInterval > 0 {
+		n.wg.Add(1)
+		go n.syncLoop()
+	}
+}
+
+func (n *Node) Join(seeds []string, timeout time.Duration) error {
+	if len(seeds) == 0 {
+		return nil
+	}
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	retry := time.NewTicker(n.cfg.ProbeInterval)
+	defer retry.Stop()
+	for {
+		for _, addr := range seeds {
+			n.requestSync(addr)
+		}
+		select {
+		case <-n.joined:
+			return nil
+		case <-deadline.C:
+			return ErrJoinTimeout
+		case <-n.stop:
+			return ErrJoinTimeout
+		case <-retry.C:
+		}
+	}
 }
 
 func (n *Node) Stop() {
@@ -125,6 +162,50 @@ func (n *Node) handle(m Message, from string) {
 		n.relayPing(m, from)
 	case MsgAck:
 		n.ack(m.Seq)
+	case MsgSyncReq:
+		n.sendState(from)
+	case MsgSync:
+		n.joinOnce.Do(func() { close(n.joined) })
+	}
+}
+
+func (n *Node) syncLoop() {
+	defer n.wg.Done()
+	t := time.NewTicker(n.cfg.SyncInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-n.stop:
+			return
+		case <-t.C:
+			if peers := n.helpers("", 1); len(peers) == 1 {
+				n.requestSync(peers[0].Addr)
+			}
+		}
+	}
+}
+
+func (n *Node) requestSync(addr string) {
+	me := n.table.Self()
+	n.sendRaw(addr, Message{
+		Type:    MsgSyncReq,
+		From:    n.cfg.ID,
+		Updates: []Update{{ID: me.ID, Addr: me.Addr, State: me.State, Incarnation: me.Incarnation}},
+	})
+}
+
+func (n *Node) sendState(addr string) {
+	var state []Update
+	for _, m := range n.table.Members() {
+		state = append(state, Update{ID: m.ID, Addr: m.Addr, State: m.State, Incarnation: m.Incarnation})
+	}
+	for len(state) > 0 {
+		b, packed, err := Encode(Message{Type: MsgSync, From: n.cfg.ID, Updates: state}, MaxPacketSize)
+		if err != nil || packed == 0 {
+			return
+		}
+		n.tr.Send(addr, b)
+		state = state[packed:]
 	}
 }
 
@@ -309,6 +390,14 @@ func (n *Node) send(addr string, m Message) {
 		return
 	}
 	n.gossip.markSent(m.Updates[:packed], n.retransmitLimit())
+	n.tr.Send(addr, b)
+}
+
+func (n *Node) sendRaw(addr string, m Message) {
+	b, _, err := Encode(m, MaxPacketSize)
+	if err != nil {
+		return
+	}
 	n.tr.Send(addr, b)
 }
 
