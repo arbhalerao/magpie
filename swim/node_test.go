@@ -466,3 +466,10 @@ func TestClusterOverUDP(t *testing.T) {
 	eventually(t, 3*time.Second, func() bool { return allAgree(nodes[:2], map[string]State{"n2": Dead}) },
 		"udp cluster never noticed n2 crash")
 }
+
+func TestJoinIgnoresOwnReply(t *testing.T) {
+	nd := startNode(t, transport.NewNetwork(1), "n0", testConfig)
+	if err := nd.Join([]string{"n0"}, 100*time.Millisecond); !errors.Is(err, ErrJoinTimeout) {
+		t.Fatalf("joining only ourselves returned %v", err)
+	}
+}

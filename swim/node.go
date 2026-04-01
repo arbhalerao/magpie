@@ -176,7 +176,9 @@ func (n *Node) handle(m Message, from string) {
 	case MsgSyncReq:
 		n.sendState(from)
 	case MsgSync:
-		n.joinOnce.Do(func() { close(n.joined) })
+		if m.From != n.cfg.ID {
+			n.joinOnce.Do(func() { close(n.joined) })
+		}
 	}
 }
 
