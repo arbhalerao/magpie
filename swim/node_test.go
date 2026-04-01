@@ -3,6 +3,7 @@ package swim
 import (
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -357,4 +358,84 @@ func TestRejoinAfterCrash(t *testing.T) {
 	if back.table.Self().Incarnation == 0 {
 		t.Fatal("rejoined node did not bump its incarnation past the dead record")
 	}
+}
+
+func TestLeaveSpreads(t *testing.T) {
+	nodes := newCluster(t, transport.NewNetwork(1), 5, testConfig)
+	nodes[4].Leave(time.Second)
+
+	eventually(t, 2*time.Second, func() bool { return allAgree(nodes[:4], map[string]State{"n4": Left}) },
+		"not every node saw n4 leave")
+	for _, nd := range nodes[:4] {
+		for _, e := range drain(nd) {
+			if e.Member.ID == "n4" && (e.Event == EventSuspect || e.Event == EventDead) {
+				t.Fatalf("%s treated the leaving node as failed: %v", nd.cfg.ID, e.Event)
+			}
+		}
+	}
+}
+
+func TestTwoHundredNodes(t *testing.T) {
+	if testing.Short() || raceEnabled {
+		t.Skip("200 nodes overload the race detector and fail on timing, not logic")
+	}
+	cfg := func(id string) Config {
+		return Config{
+			ID:             id,
+			ProbeInterval:  50 * time.Millisecond,
+			ProbeTimeout:   20 * time.Millisecond,
+			IndirectChecks: 3,
+			SuspicionMult:  4,
+			RetransmitMult: 4,
+			SyncInterval:   500 * time.Millisecond,
+		}
+	}
+
+	const size = 200
+	net := transport.NewNetwork(1)
+	nodes := []*Node{startNode(t, net, "n0", cfg)}
+	for i := 1; i < size; i++ {
+		nd := startNode(t, net, fmt.Sprintf("n%d", i), cfg)
+		if err := nd.Join([]string{"n0"}, 2*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		nodes = append(nodes, nd)
+	}
+
+	want := map[string]State{}
+	for i := range size {
+		want[fmt.Sprintf("n%d", i)] = Alive
+	}
+	eventually(t, 20*time.Second, func() bool { return allAgree(nodes, want) },
+		"200 nodes never agreed everyone was alive: "+disagreement(nodes, want))
+
+	for _, nd := range nodes[195:] {
+		nd.Stop()
+		want[nd.cfg.ID] = Dead
+	}
+	var wg sync.WaitGroup
+	for _, nd := range nodes[190:195] {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			nd.Leave(time.Second)
+		}()
+		want[nd.cfg.ID] = Left
+	}
+	wg.Wait()
+
+	eventually(t, 20*time.Second, func() bool { return allAgree(nodes[:190], want) },
+		"survivors never agreed on who crashed and who left: "+disagreement(nodes[:190], want))
+}
+
+func disagreement(nodes []*Node, want map[string]State) string {
+	counts := map[string]int{}
+	for _, nd := range nodes {
+		for id, s := range want {
+			if got := stateOf(nd, id); got != s {
+				counts[fmt.Sprintf("%v instead of %v", got, s)]++
+			}
+		}
+	}
+	return fmt.Sprint(counts)
 }

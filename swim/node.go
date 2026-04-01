@@ -132,6 +132,17 @@ func (n *Node) Stop() {
 	})
 }
 
+func (n *Node) Leave(timeout time.Duration) {
+	u := n.table.Leave(time.Now())
+	n.gossip.push(u)
+
+	deadline := time.Now().Add(timeout)
+	for n.gossip.has(u) && time.Now().Before(deadline) && !n.stopped() {
+		time.Sleep(n.cfg.ProbeInterval / 4)
+	}
+	n.Stop()
+}
+
 func (n *Node) Members() []Member {
 	return n.table.Members()
 }
@@ -364,23 +375,13 @@ func (n *Node) cancelSuspicion(id string) {
 	}
 }
 
-func (n *Node) live() int {
-	live := 0
-	for _, m := range n.table.Members() {
-		if probeable(m) {
-			live++
-		}
-	}
-	return live
-}
-
 func (n *Node) suspicionTimeout() time.Duration {
-	scale := math.Max(1, math.Log10(float64(n.live())))
+	scale := math.Max(1, math.Log10(float64(n.table.Live())))
 	return time.Duration(float64(n.cfg.SuspicionMult) * scale * float64(n.cfg.ProbeInterval))
 }
 
 func (n *Node) retransmitLimit() int {
-	return n.cfg.RetransmitMult * int(math.Ceil(math.Log10(float64(n.live()+1))))
+	return n.cfg.RetransmitMult * int(math.Ceil(math.Log10(float64(n.table.Live()+1))))
 }
 
 func (n *Node) send(addr string, m Message) {

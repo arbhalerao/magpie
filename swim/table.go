@@ -48,6 +48,18 @@ func (t *Table) Members() []Member {
 	return out
 }
 
+func (t *Table) Live() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	live := 0
+	for _, m := range t.members {
+		if m.State == Alive || m.State == Suspect {
+			live++
+		}
+	}
+	return live
+}
+
 func (t *Table) Leave(now time.Time) Update {
 	t.mu.Lock()
 	defer t.mu.Unlock()
