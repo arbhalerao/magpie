@@ -439,3 +439,30 @@ func disagreement(nodes []*Node, want map[string]State) string {
 	}
 	return fmt.Sprint(counts)
 }
+
+func TestClusterOverUDP(t *testing.T) {
+	var nodes []*Node
+	for i := range 3 {
+		tr, err := transport.ListenUDP("127.0.0.1:0", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		nd := New(testConfig(fmt.Sprintf("n%d", i)), tr)
+		nd.Start()
+		t.Cleanup(nd.Stop)
+		if i > 0 {
+			if err := nd.Join([]string{nodes[0].tr.LocalAddr()}, time.Second); err != nil {
+				t.Fatal(err)
+			}
+		}
+		nodes = append(nodes, nd)
+	}
+
+	eventually(t, 3*time.Second, func() bool {
+		return allAgree(nodes, map[string]State{"n0": Alive, "n1": Alive, "n2": Alive})
+	}, "udp cluster never formed")
+
+	nodes[2].Stop()
+	eventually(t, 3*time.Second, func() bool { return allAgree(nodes[:2], map[string]State{"n2": Dead}) },
+		"udp cluster never noticed n2 crash")
+}
