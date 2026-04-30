@@ -28,26 +28,33 @@ func main() {
 		httpAddr  = flag.String("http", ":8080", "http address for the api")
 		probe     = flag.Duration("probe-interval", time.Second, "time between probes")
 		syncEvery = flag.Duration("sync-interval", 30*time.Second, "time between full-state syncs")
+		chaos     = flag.Bool("chaos", false, "allow crashing, isolating and dropping packets through the api")
 	)
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stdout, nil)).With("node", *id)
-	if err := run(log, *id, *bind, *advertise, *join, *httpAddr, *probe, *syncEvery); err != nil {
+	if err := run(log, *id, *bind, *advertise, *join, *httpAddr, *probe, *syncEvery, *chaos); err != nil {
 		log.Error("exiting", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(log *slog.Logger, id, bind, advertise, join, httpAddr string, probe, syncEvery time.Duration) error {
+func run(log *slog.Logger, id, bind, advertise, join, httpAddr string, probe, syncEvery time.Duration, chaos bool) error {
 	if advertise == "" {
 		var err error
 		if advertise, err = defaultAdvertise(bind); err != nil {
 			return err
 		}
 	}
-	tr, err := transport.ListenUDP(bind, advertise)
+	udp, err := transport.ListenUDP(bind, advertise)
 	if err != nil {
 		return err
+	}
+	var tr transport.Transport = udp
+	var faults *transport.Faulty
+	if chaos {
+		faults = transport.NewFaulty(udp)
+		tr = faults
 	}
 
 	cfg := swim.DefaultConfig(id)
@@ -58,8 +65,10 @@ func run(log *slog.Logger, id, bind, advertise, join, httpAddr string, probe, sy
 	node.Start()
 	log.Info("started", "addr", advertise)
 
+	events := newEventLog(100)
 	go func() {
 		for e := range node.Events() {
+			events.add(e)
 			log.Info(e.Event.String(), "member", e.Member.ID, "incarnation", e.Member.Incarnation, "addr", e.Member.Addr)
 		}
 	}()
@@ -68,7 +77,16 @@ func run(log *slog.Logger, id, bind, advertise, join, httpAddr string, probe, sy
 		go joinLoop(log, node, strings.Split(join, ","))
 	}
 
-	srv := &http.Server{Addr: httpAddr, Handler: api(node), ReadHeaderTimeout: 5 * time.Second}
+	api := &server{
+		id:      id,
+		node:    node,
+		faults:  faults,
+		events:  events,
+		peerURL: peerURLFor(httpAddr),
+		client:  &http.Client{Timeout: 2 * time.Second},
+		exit:    os.Exit,
+	}
+	srv := &http.Server{Addr: httpAddr, Handler: api.routes(http.NotFoundHandler()), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("http server", "err", err)
