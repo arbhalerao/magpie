@@ -10,7 +10,32 @@ On top of the paper:
 - joining through seed nodes
 - a periodic full-state sync with a random member, to catch anything gossip missed
 
-Work in progress.
+## Running a cluster
+
+```
+cd deploy
+docker compose up -d --build
+```
+
+This starts 10 nodes, `n1` to `n10`. Each one serves its view of the cluster on ports `53000` to `53009`:
+
+```
+curl localhost:53000/api/members
+```
+
+Things to try:
+
+```
+docker compose kill n5        # crash: n5 goes suspect, then dead
+docker compose stop n6        # clean shutdown: n6 shows up as left
+docker compose start n5       # n5 comes back with a higher incarnation
+./netem.sh loss n3 30         # drop 30% of n3's packets
+./netem.sh clear n3
+```
+
+`docker compose logs -f` shows every node's view changing as it happens.
+
+## Tests
 
 ```
 make test
