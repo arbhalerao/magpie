@@ -159,9 +159,6 @@ func (s *server) handleCluster(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) fetchState(ctx context.Context, m swim.Member) nodeState {
 	down := nodeState{ID: m.ID}
-	if m.State == swim.Dead || m.State == swim.Left {
-		return down
-	}
 	ctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.peerURL(m)+"/api/state", nil)
