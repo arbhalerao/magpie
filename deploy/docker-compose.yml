@@ -1,7 +1,7 @@
 x-node: &node
   build: ..
   image: magpie:dev
-  command: ["-join", "n1:7946,n2:7946,n3:7946", "-probe-interval", "500ms", "-sync-interval", "5s"]
+  command: ["-join", "n1:7946,n2:7946,n3:7946", "-probe-interval", "500ms", "-sync-interval", "5s", "-chaos"]
 
 services:
   n1:

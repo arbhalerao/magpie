@@ -86,7 +86,7 @@ func run(log *slog.Logger, id, bind, advertise, join, httpAddr string, probe, sy
 		client:  &http.Client{Timeout: 2 * time.Second},
 		exit:    os.Exit,
 	}
-	srv := &http.Server{Addr: httpAddr, Handler: api.routes(http.NotFoundHandler()), ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: httpAddr, Handler: api.routes(uiHandler()), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("http server", "err", err)
