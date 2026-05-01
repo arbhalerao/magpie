@@ -17,13 +17,19 @@ cd deploy
 docker compose up -d --build
 ```
 
-This starts 10 nodes, `n1` to `n10`. Each one serves its view of the cluster on ports `53000` to `53009`:
+This starts 10 nodes, `n1` to `n10`. Open [localhost:53000](http://localhost:53000) to watch the cluster:
+
+![magpie ui](docs/ui.png)
+
+Each row is one node's view of everyone else. In the screenshot `n4` has just crashed, and every other node has marked it suspect. The buttons on each row crash a node, cut it off from the network for 5 seconds, make it leave, or drop some of its packets. Any node's UI works, on ports `53000` to `53009`.
+
+The same data is available as JSON:
 
 ```
 curl localhost:53000/api/members
 ```
 
-Things to try:
+Or from the command line:
 
 ```
 docker compose kill n5        # crash: n5 goes suspect, then dead
