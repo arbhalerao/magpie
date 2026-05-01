@@ -282,7 +282,7 @@ func TestPacketLossDoesNotKillHealthyNodes(t *testing.T) {
 	}, "cluster did not settle back to all alive after loss stopped")
 }
 
-func TestDeathReachesNodeThatNeverProbes(t *testing.T) {
+func TestFailureReachesNodeThatNeverProbes(t *testing.T) {
 	nodes := newCluster(t, transport.NewNetwork(1), 10, func(id string) Config {
 		c := testConfig(id)
 		if id == "n0" {
@@ -292,8 +292,8 @@ func TestDeathReachesNodeThatNeverProbes(t *testing.T) {
 	})
 	nodes[9].Stop()
 
-	eventually(t, 5*time.Second, func() bool { return stateOf(nodes[0], "n9") == Dead },
-		"n0 never heard that n9 died")
+	eventually(t, 5*time.Second, func() bool { return stateOf(nodes[0], "n9") != Alive },
+		"n0 never heard that n9 failed")
 }
 
 func startNode(t *testing.T, net *transport.Network, id string, cfg func(string) Config) *Node {
@@ -472,4 +472,19 @@ func TestJoinIgnoresOwnReply(t *testing.T) {
 	if err := nd.Join([]string{"n0"}, 100*time.Millisecond); !errors.Is(err, ErrJoinTimeout) {
 		t.Fatalf("joining only ourselves returned %v", err)
 	}
+}
+
+func TestHealsAfterPartition(t *testing.T) {
+	net := transport.NewNetwork(1)
+	nodes := newCluster(t, net, 5, testConfig)
+	net.Partition([]string{"n0"}, []string{"n1", "n2", "n3", "n4"})
+
+	eventually(t, 5*time.Second, func() bool {
+		return stateOf(nodes[0], "n1") == Dead && allAgree(nodes[1:], map[string]State{"n0": Dead})
+	}, "the two sides never declared each other dead")
+
+	net.Heal()
+	want := map[string]State{"n0": Alive, "n1": Alive, "n2": Alive, "n3": Alive, "n4": Alive}
+	eventually(t, 5*time.Second, func() bool { return allAgree(nodes, want) },
+		"cluster did not heal after the partition: "+disagreement(nodes, want))
 }

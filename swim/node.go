@@ -57,6 +57,7 @@ type Node struct {
 	pending map[uint32]chan struct{}
 	relays  map[uint32]relay
 	timers  map[string]*time.Timer
+	synced  map[string]uint32
 	order   []string
 	next    int
 
@@ -79,6 +80,7 @@ func New(cfg Config, tr transport.Transport) *Node {
 		pending: map[uint32]chan struct{}{},
 		relays:  map[uint32]relay{},
 		timers:  map[string]*time.Timer{},
+		synced:  map[string]uint32{},
 		joined:  make(chan struct{}),
 		stop:    make(chan struct{}),
 	}
@@ -158,7 +160,11 @@ func (n *Node) recvLoop() {
 		if err != nil {
 			continue
 		}
+		fullState := m.Type == MsgSyncReq || m.Type == MsgSync
 		for _, u := range m.Updates {
+			if fullState && u.State == Dead {
+				u.State = Suspect
+			}
 			n.apply(u)
 		}
 		n.handle(m, p.From)
@@ -174,7 +180,9 @@ func (n *Node) handle(m Message, from string) {
 	case MsgAck:
 		n.ack(m.Seq)
 	case MsgSyncReq:
-		n.sendState(from)
+		if n.firstSyncChunk(m.From, m.Seq) {
+			n.sendState(from, MsgSync, m.Seq)
+		}
 	case MsgSync:
 		if m.From != n.cfg.ID {
 			n.joinOnce.Do(func() { close(n.joined) })
@@ -194,26 +202,49 @@ func (n *Node) syncLoop() {
 			if peers := n.helpers("", 1); len(peers) == 1 {
 				n.requestSync(peers[0].Addr)
 			}
+			if m, ok := n.randomDead(); ok {
+				n.requestSync(m.Addr)
+			}
 		}
 	}
 }
 
-func (n *Node) requestSync(addr string) {
-	me := n.table.Self()
-	n.sendRaw(addr, Message{
-		Type:    MsgSyncReq,
-		From:    n.cfg.ID,
-		Updates: []Update{{ID: me.ID, Addr: me.Addr, State: me.State, Incarnation: me.Incarnation}},
-	})
+func (n *Node) randomDead() (Member, bool) {
+	var dead []Member
+	for _, m := range n.table.Members() {
+		if m.State == Dead {
+			dead = append(dead, m)
+		}
+	}
+	if len(dead) == 0 {
+		return Member{}, false
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return dead[n.rng.IntN(len(dead))], true
 }
 
-func (n *Node) sendState(addr string) {
+func (n *Node) firstSyncChunk(from string, seq uint32) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if last, ok := n.synced[from]; ok && last == seq {
+		return false
+	}
+	n.synced[from] = seq
+	return true
+}
+
+func (n *Node) requestSync(addr string) {
+	n.sendState(addr, MsgSyncReq, n.nextSeq())
+}
+
+func (n *Node) sendState(addr string, typ MsgType, seq uint32) {
 	var state []Update
 	for _, m := range n.table.Members() {
 		state = append(state, Update{ID: m.ID, Addr: m.Addr, State: m.State, Incarnation: m.Incarnation})
 	}
 	for len(state) > 0 {
-		b, packed, err := Encode(Message{Type: MsgSync, From: n.cfg.ID, Updates: state}, MaxPacketSize)
+		b, packed, err := Encode(Message{Type: typ, Seq: seq, From: n.cfg.ID, Updates: state}, MaxPacketSize)
 		if err != nil || packed == 0 {
 			return
 		}
@@ -393,14 +424,6 @@ func (n *Node) send(addr string, m Message) {
 		return
 	}
 	n.gossip.markSent(m.Updates[:packed], n.retransmitLimit())
-	n.tr.Send(addr, b)
-}
-
-func (n *Node) sendRaw(addr string, m Message) {
-	b, _, err := Encode(m, MaxPacketSize)
-	if err != nil {
-		return
-	}
 	n.tr.Send(addr, b)
 }
 
