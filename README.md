@@ -8,7 +8,8 @@ On top of the paper:
 
 - a `left` state, so a node that shuts down cleanly isn't treated as crashed
 - joining through seed nodes
-- a periodic full-state sync with a random member, to catch anything gossip missed
+- a periodic two-way full-state sync with a random member, to catch anything gossip missed
+- recovery from network partitions: nodes keep trying members they think are dead, so both sides of a split find each other again
 
 ## Running a cluster
 
