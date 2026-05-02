@@ -29,8 +29,18 @@ func main() {
 		probe     = flag.Duration("probe-interval", time.Second, "time between probes")
 		syncEvery = flag.Duration("sync-interval", 30*time.Second, "time between full-state syncs")
 		chaos     = flag.Bool("chaos", false, "allow crashing, isolating and dropping packets through the api")
+		dashboard = flag.String("dashboard", "", "run only the ui, backed by these comma-separated node urls")
 	)
 	flag.Parse()
+
+	if *dashboard != "" {
+		log := slog.New(slog.NewTextHandler(os.Stdout, nil)).With("node", "dashboard")
+		if err := runDashboard(log, *httpAddr, strings.Split(*dashboard, ",")); err != nil {
+			log.Error("exiting", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	log := slog.New(slog.NewTextHandler(os.Stdout, nil)).With("node", *id)
 	if err := run(log, *id, *bind, *advertise, *join, *httpAddr, *probe, *syncEvery, *chaos); err != nil {
