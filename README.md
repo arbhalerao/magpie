@@ -22,12 +22,12 @@ This starts 10 nodes, `n1` to `n10`. Open [localhost:53000](http://localhost:530
 
 ![magpie ui](docs/ui.png)
 
-Each row is one node's view of everyone else. In the screenshot `n4` has just crashed, and every other node has marked it suspect. The buttons on each row crash a node, cut it off from the network for 5 seconds, make it leave, or drop some of its packets. Any node's UI works, on ports `53000` to `53009`.
+Each row is one node's view of everyone else. In the screenshot `n4` has just crashed, and every other node has marked it suspect. The buttons on each row crash a node, cut it off from the network for 5 seconds, make it leave, or drop some of its packets. The page comes from a separate dashboard container that isn't part of the cluster, so it keeps working whichever nodes you crash.
 
-The same data is available as JSON:
+Each node also serves its own view as JSON, on ports `53001` (`n1`) to `53010` (`n10`):
 
 ```
-curl localhost:53000/api/members
+curl localhost:53001/api/members
 ```
 
 Or from the command line:
