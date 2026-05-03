@@ -61,45 +61,35 @@ func main() {
 }
 
 func run(log *slog.Logger, id, bind, advertise, join, httpAddr string, probe, syncEvery time.Duration, chaos bool) error {
-	udp, err := transport.ListenUDP(bind, advertise)
-	if err != nil {
-		return err
-	}
-	var tr transport.Transport = udp
-	var faults *transport.Faulty
-	if chaos {
-		faults = transport.NewFaulty(udp)
-		tr = faults
-	}
-
 	cfg := swim.DefaultConfig(id)
 	cfg.ProbeInterval = probe
 	cfg.ProbeTimeout = probe / 2
 	cfg.SyncInterval = syncEvery
-	node := swim.New(cfg, tr)
-	node.Start()
-	log.Info("started", "addr", advertise)
 
-	events := newEventLog(100)
-	go func() {
-		for e := range node.Events() {
-			events.add(e)
-			log.Info(e.Event.String(), "member", e.Member.ID, "incarnation", e.Member.Incarnation, "addr", e.Member.Addr)
-		}
-	}()
-
+	var seeds []string
 	if join != "" {
-		go joinLoop(log, node, strings.Split(join, ","), advertise)
+		seeds = strings.Split(join, ",")
+	}
+	events := newEventLog(100)
+	a := &agent{
+		log:    log,
+		cfg:    cfg,
+		seeds:  seeds,
+		self:   advertise,
+		chaos:  chaos,
+		listen: func() (transport.Transport, error) { return transport.ListenUDP(bind, advertise) },
+		events: events,
+	}
+	if err := a.start(); err != nil {
+		return err
 	}
 
 	api := &server{
 		id:      id,
-		node:    node,
-		faults:  faults,
+		agent:   a,
 		events:  events,
 		peerURL: peerURLFor(httpAddr),
 		client:  &http.Client{Timeout: 2 * time.Second},
-		exit:    os.Exit,
 	}
 	srv := &http.Server{Addr: httpAddr, Handler: api.routes(uiHandler()), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
@@ -112,20 +102,24 @@ func run(log *slog.Logger, id, bind, advertise, join, httpAddr string, probe, sy
 	defer stop()
 	<-ctx.Done()
 
-	log.Info("leaving")
-	node.Leave(3 * probe)
+	a.leave(3 * probe)
 	shutdown, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	return srv.Shutdown(shutdown)
 }
 
-func joinLoop(log *slog.Logger, node *swim.Node, seeds []string, self string) {
+func joinLoop(log *slog.Logger, node *swim.Node, seeds []string, self string, done chan struct{}) {
 	for {
 		addrs := expandSeeds(seeds, self)
 		err := node.Join(addrs, 5*time.Second)
 		if err == nil {
 			log.Info("joined", "seeds", addrs)
 			return
+		}
+		select {
+		case <-done:
+			return
+		default:
 		}
 		log.Warn("join failed, retrying", "seeds", addrs, "err", err)
 	}

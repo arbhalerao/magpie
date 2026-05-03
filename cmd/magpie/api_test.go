@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,30 +17,29 @@ import (
 
 func testServer(t *testing.T, net *transport.Network, id string, chaos bool) *server {
 	t.Helper()
-	mem, err := net.Listen(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var tr transport.Transport = mem
-	var faults *transport.Faulty
-	if chaos {
-		faults = transport.NewFaulty(mem)
-		tr = faults
-	}
 	cfg := swim.DefaultConfig(id)
 	cfg.ProbeInterval = 50 * time.Millisecond
 	cfg.ProbeTimeout = 20 * time.Millisecond
-	node := swim.New(cfg, tr)
-	node.Start()
-	t.Cleanup(node.Stop)
+	cfg.SuspicionMult = 2
+	cfg.SyncInterval = 200 * time.Millisecond
+	events := newEventLog(50)
+	a := &agent{
+		log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		cfg:    cfg,
+		chaos:  chaos,
+		listen: func() (transport.Transport, error) { return net.Listen(id) },
+		events: events,
+	}
+	if err := a.start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.crash() })
 	return &server{
 		id:      id,
-		node:    node,
-		faults:  faults,
-		events:  newEventLog(10),
+		agent:   a,
+		events:  events,
 		peerURL: func(m swim.Member) string { return "http://unused" },
 		client:  &http.Client{Timeout: time.Second},
-		exit:    func(int) {},
 	}
 }
 
@@ -92,27 +93,81 @@ func TestChaosActions(t *testing.T) {
 	}
 }
 
-func TestChaosCrashExits(t *testing.T) {
-	s := testServer(t, transport.NewNetwork(1), "n1", true)
-	code := make(chan int, 1)
-	s.exit = func(c int) { code <- c }
-
-	do(t, s, http.MethodPost, "/api/chaos/crash")
-	select {
-	case c := <-code:
-		if c != 1 {
-			t.Fatalf("exit code = %d", c)
+func memberState(s *server, id string) string {
+	node, _, _ := s.agent.current()
+	if node == nil {
+		return ""
+	}
+	for _, m := range node.Members() {
+		if m.ID == id {
+			return m.State.String()
 		}
-	case <-time.After(time.Second):
-		t.Fatal("crash did not exit")
+	}
+	return ""
+}
+
+func waitFor(t *testing.T, cond func() bool, msg string) {
+	t.Helper()
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if cond() {
+			return
+		}
+	}
+	t.Fatal(msg)
+}
+
+func TestCrashAndStart(t *testing.T) {
+	net := transport.NewNetwork(1)
+	a, b := testServer(t, net, "n1", true), testServer(t, net, "n2", true)
+	bNode, _, _ := b.agent.current()
+	if err := bNode.Join([]string{"n1"}, time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	if rec := do(t, b, http.MethodPost, "/api/chaos/crash"); rec.Code != http.StatusNoContent {
+		t.Fatalf("crash: status = %d", rec.Code)
+	}
+	if rec := do(t, b, http.MethodGet, "/api/members"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("members while crashed: status = %d", rec.Code)
+	}
+	for _, path := range []string{"/api/chaos/crash", "/api/chaos/loss?percent=10", "/api/chaos/leave"} {
+		if rec := do(t, b, http.MethodPost, path); rec.Code != http.StatusConflict {
+			t.Fatalf("%s while crashed: status = %d", path, rec.Code)
+		}
+	}
+	var st nodeState
+	json.NewDecoder(do(t, b, http.MethodGet, "/api/state").Body).Decode(&st)
+	if st.Status != statusCrashed || st.Members != nil {
+		t.Fatalf("state while crashed = %+v", st)
+	}
+	waitFor(t, func() bool { return memberState(a, "n2") == "dead" }, "n1 never declared n2 dead")
+
+	b.agent.seeds = []string{"n1"}
+	if rec := do(t, b, http.MethodPost, "/api/chaos/start"); rec.Code != http.StatusNoContent {
+		t.Fatalf("start: status = %d", rec.Code)
+	}
+	if rec := do(t, b, http.MethodPost, "/api/chaos/start"); rec.Code != http.StatusConflict {
+		t.Fatalf("second start: status = %d", rec.Code)
+	}
+	waitFor(t, func() bool { return memberState(a, "n2") == "alive" }, "n2 never came back after start")
+}
+
+func TestLeaveThenStart(t *testing.T) {
+	s := testServer(t, transport.NewNetwork(1), "n1", true)
+	if rec := do(t, s, http.MethodPost, "/api/chaos/leave"); rec.Code != http.StatusAccepted {
+		t.Fatalf("leave: status = %d", rec.Code)
+	}
+	waitFor(t, func() bool { _, _, st := s.agent.current(); return st == statusLeft }, "never left")
+	if rec := do(t, s, http.MethodPost, "/api/chaos/start"); rec.Code != http.StatusNoContent {
+		t.Fatalf("start after leave: status = %d", rec.Code)
 	}
 }
 
 func TestClusterGathersPeerViews(t *testing.T) {
 	net := transport.NewNetwork(1)
 	a, b := testServer(t, net, "n1", true), testServer(t, net, "n2", true)
-	if err := b.node.Join([]string{"n1"}, time.Second); err != nil {
-		t.Fatal(err)
+	if node, _, _ := b.agent.current(); node.Join([]string{"n1"}, time.Second) != nil {
+		t.Fatal("n2 could not join n1")
 	}
 
 	peer := httptest.NewServer(b.routes(http.NotFoundHandler()))
@@ -135,7 +190,9 @@ func TestClusterGathersPeerViews(t *testing.T) {
 	if rec := do(t, a, http.MethodPost, "/api/nodes/n2/chaos/loss?percent=20"); rec.Code != http.StatusNoContent {
 		t.Fatalf("forwarded chaos: status = %d", rec.Code)
 	}
-	if loss, _ := b.faults.Faults(); loss != 0.2 {
+	if _, faults, _ := b.agent.current(); faults == nil {
+		t.Fatal("peer has no faults")
+	} else if loss, _ := faults.Faults(); loss != 0.2 {
 		t.Fatalf("peer loss = %v", loss)
 	}
 }

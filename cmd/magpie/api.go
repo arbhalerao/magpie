@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -12,7 +13,6 @@ import (
 	"time"
 
 	"github.com/arbhalerao/magpie/swim"
-	"github.com/arbhalerao/magpie/transport"
 )
 
 type memberView struct {
@@ -34,6 +34,7 @@ type eventView struct {
 type nodeState struct {
 	ID            string       `json:"id"`
 	Reachable     bool         `json:"reachable"`
+	Status        string       `json:"status"`
 	Chaos         bool         `json:"chaos"`
 	Loss          float64      `json:"loss"`
 	IsolatedUntil time.Time    `json:"isolated_until"`
@@ -53,16 +54,14 @@ func newEventLog(size int) *eventLog {
 }
 
 func (l *eventLog) add(e swim.MemberEvent) {
+	l.note(e.Event.String(), e.Member.ID, e.Member.Incarnation)
+}
+
+func (l *eventLog) note(event, member string, incarnation uint64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.seq++
-	l.items = append(l.items, eventView{
-		Seq:         l.seq,
-		Time:        time.Now(),
-		Event:       e.Event.String(),
-		Member:      e.Member.ID,
-		Incarnation: e.Member.Incarnation,
-	})
+	l.items = append(l.items, eventView{Seq: l.seq, Time: time.Now(), Event: event, Member: member, Incarnation: incarnation})
 	if len(l.items) > l.size {
 		l.items = l.items[len(l.items)-l.size:]
 	}
@@ -76,12 +75,10 @@ func (l *eventLog) list() []eventView {
 
 type server struct {
 	id      string
-	node    *swim.Node
-	faults  *transport.Faulty
+	agent   *agent
 	events  *eventLog
 	peerURL func(swim.Member) string
 	client  *http.Client
-	exit    func(code int)
 }
 
 func peerURLFor(httpAddr string) func(swim.Member) string {
@@ -113,9 +110,13 @@ func members(node *swim.Node) []memberView {
 }
 
 func (s *server) state() nodeState {
-	st := nodeState{ID: s.id, Reachable: true, Chaos: s.faults != nil, Members: members(s.node), Events: s.events.list()}
-	if s.faults != nil {
-		st.Loss, st.IsolatedUntil = s.faults.Faults()
+	node, faults, status := s.agent.current()
+	st := nodeState{ID: s.id, Reachable: true, Status: status, Chaos: s.agent.chaos, Events: s.events.list()}
+	if node != nil {
+		st.Members = members(node)
+	}
+	if faults != nil {
+		st.Loss, st.IsolatedUntil = faults.Faults()
 	}
 	return st
 }
@@ -126,7 +127,12 @@ func writeJSON(w http.ResponseWriter, v any) {
 }
 
 func (s *server) handleMembers(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, members(s.node))
+	node, _, status := s.agent.current()
+	if node == nil {
+		http.Error(w, "node is "+status, http.StatusServiceUnavailable)
+		return
+	}
+	writeJSON(w, members(node))
 }
 
 func (s *server) handleState(w http.ResponseWriter, r *http.Request) {
@@ -134,8 +140,14 @@ func (s *server) handleState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleCluster(w http.ResponseWriter, r *http.Request) {
+	node, _, status := s.agent.current()
+	if node == nil {
+		http.Error(w, "node is "+status, http.StatusServiceUnavailable)
+		return
+	}
+
 	var peers []swim.Member
-	for _, m := range s.node.Members() {
+	for _, m := range node.Members() {
 		if m.ID != s.id {
 			peers = append(peers, m)
 		}
@@ -177,45 +189,72 @@ func (s *server) fetchState(ctx context.Context, m swim.Member) nodeState {
 	return st
 }
 
+func chaosError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errUp), errors.Is(err, errDown), errors.Is(err, errBusy):
+		http.Error(w, err.Error(), http.StatusConflict)
+	default:
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
+}
+
 func (s *server) handleChaos(w http.ResponseWriter, r *http.Request) {
-	if s.faults == nil {
+	if !s.agent.chaos {
 		http.Error(w, "chaos is off, start the node with -chaos", http.StatusForbidden)
 		return
 	}
-	switch r.PathValue("action") {
+
+	action := r.PathValue("action")
+	switch action {
+	case "start":
+		if err := s.agent.start(); err != nil {
+			chaosError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
 	case "crash":
-		w.WriteHeader(http.StatusAccepted)
-		go s.later(func() { s.exit(1) })
+		if err := s.agent.crash(); err != nil {
+			chaosError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
 	case "leave":
+		if node, _, _ := s.agent.current(); node == nil {
+			chaosError(w, errDown)
+			return
+		}
+		go s.agent.leave(2 * time.Second)
 		w.WriteHeader(http.StatusAccepted)
-		go s.later(func() {
-			s.node.Leave(2 * time.Second)
-			s.exit(0)
-		})
+		return
+	}
+
+	_, faults, _ := s.agent.current()
+	if faults == nil {
+		chaosError(w, errDown)
+		return
+	}
+	switch action {
 	case "isolate":
 		secs, err := strconv.Atoi(r.URL.Query().Get("seconds"))
 		if err != nil || secs <= 0 || secs > 60 {
 			http.Error(w, "seconds must be between 1 and 60", http.StatusBadRequest)
 			return
 		}
-		s.faults.Isolate(time.Duration(secs) * time.Second)
-		w.WriteHeader(http.StatusNoContent)
+		faults.Isolate(time.Duration(secs) * time.Second)
 	case "loss":
 		pct, err := strconv.Atoi(r.URL.Query().Get("percent"))
 		if err != nil || pct < 0 || pct > 100 {
 			http.Error(w, "percent must be between 0 and 100", http.StatusBadRequest)
 			return
 		}
-		s.faults.SetLoss(float64(pct) / 100)
-		w.WriteHeader(http.StatusNoContent)
+		faults.SetLoss(float64(pct) / 100)
 	default:
 		http.Error(w, "unknown action", http.StatusNotFound)
+		return
 	}
-}
-
-func (s *server) later(f func()) {
-	time.Sleep(100 * time.Millisecond)
-	f()
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) handleRemoteChaos(w http.ResponseWriter, r *http.Request) {
@@ -224,8 +263,13 @@ func (s *server) handleRemoteChaos(w http.ResponseWriter, r *http.Request) {
 		s.handleChaos(w, r)
 		return
 	}
+	node, _, _ := s.agent.current()
+	if node == nil {
+		http.Error(w, "this node is down", http.StatusServiceUnavailable)
+		return
+	}
 	var target *swim.Member
-	for _, m := range s.node.Members() {
+	for _, m := range node.Members() {
 		if m.ID == id {
 			target = &m
 			break
