@@ -18,29 +18,37 @@ cd deploy
 docker compose up -d --build
 ```
 
-This starts 10 nodes, `n1` to `n10`. Open [localhost:53000](http://localhost:53000) to watch the cluster:
+This starts 10 nodes, `n1` to `n10`. For a different size, set `NODES`:
+
+```
+NODES=25 docker compose up -d
+```
+
+Running it again with a new number grows or shrinks the cluster in place.
+
+Open [localhost:53000](http://localhost:53000) to watch the cluster:
 
 ![magpie ui](docs/ui.png)
 
 Each row is one node's view of everyone else. In the screenshot `n4` has just crashed, and every other node has marked it suspect. The buttons on each row crash a node, cut it off from the network for 5 seconds, make it leave, or drop some of its packets. The page comes from a separate dashboard container that isn't part of the cluster, so it keeps working whichever nodes you crash.
 
-Each node also serves its own view as JSON, on ports `53001` (`n1`) to `53010` (`n10`):
+The whole cluster view is also available as JSON:
 
 ```
-curl localhost:53001/api/members
+curl localhost:53000/api/cluster
 ```
 
 Or from the command line:
 
 ```
-docker compose kill n5        # crash: n5 goes suspect, then dead
-docker compose stop n6        # clean shutdown: n6 shows up as left
-docker compose start n5       # n5 comes back with a higher incarnation
-./netem.sh loss n3 30         # drop 30% of n3's packets
-./netem.sh clear n3
+docker kill deploy-node-5     # crash: n5 goes suspect, then dead
+docker stop deploy-node-6     # clean shutdown: n6 shows up as left
+docker start deploy-node-5    # n5 comes back with a higher incarnation
+./netem.sh loss 3 30          # drop 30% of n3's packets
+./netem.sh clear 3
 ```
 
-`docker compose logs -f` shows every node's view changing as it happens.
+`docker compose logs -f node` shows every node's view changing as it happens.
 
 ## Tests
 
