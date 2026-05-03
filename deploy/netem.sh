@@ -2,16 +2,16 @@
 set -eu
 
 usage() {
-	echo "usage: $0 loss <node> <percent>"
-	echo "       $0 delay <node> <ms>"
-	echo "       $0 clear <node>"
+	echo "usage: $0 loss <node number> <percent>"
+	echo "       $0 delay <node number> <ms>"
+	echo "       $0 clear <node number>"
 	exit 1
 }
 
 [ $# -ge 2 ] || usage
 cd "$(dirname "$0")"
-container=$(docker compose ps -q "$2")
-[ -n "$container" ] || { echo "no running container for $2"; exit 1; }
+container=$(docker compose ps -q node | xargs docker inspect --format '{{.Id}} {{index .Config.Labels "com.docker.compose.container-number"}}' | awk -v n="$2" '$2 == n { print $1 }')
+[ -n "$container" ] || { echo "no running node number $2"; exit 1; }
 
 tc() {
 	docker run --rm -q --net "container:$container" --cap-add NET_ADMIN nicolaka/netshoot tc "$@"

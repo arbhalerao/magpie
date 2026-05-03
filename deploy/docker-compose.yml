@@ -1,62 +1,15 @@
-x-node: &node
-  build: ..
-  image: magpie:dev
-  command: ["-join", "n1:7946,n2:7946,n3:7946", "-probe-interval", "500ms", "-sync-interval", "5s", "-chaos"]
-
 services:
   ui:
     build: ..
     image: magpie:dev
-    command: ["-dashboard", "http://n1:8080,http://n2:8080,http://n3:8080,http://n4:8080,http://n5:8080,http://n6:8080,http://n7:8080,http://n8:8080,http://n9:8080,http://n10:8080"]
+    command: ["-dashboard", "http://node:8080"]
     ports:
-      - "53000:8080"
-  n1:
-    <<: *node
-    hostname: n1
-    ports:
-      - "53001:8080"
-  n2:
-    <<: *node
-    hostname: n2
-    ports:
-      - "53002:8080"
-  n3:
-    <<: *node
-    hostname: n3
-    ports:
-      - "53003:8080"
-  n4:
-    <<: *node
-    hostname: n4
-    ports:
-      - "53004:8080"
-  n5:
-    <<: *node
-    hostname: n5
-    ports:
-      - "53005:8080"
-  n6:
-    <<: *node
-    hostname: n6
-    ports:
-      - "53006:8080"
-  n7:
-    <<: *node
-    hostname: n7
-    ports:
-      - "53007:8080"
-  n8:
-    <<: *node
-    hostname: n8
-    ports:
-      - "53008:8080"
-  n9:
-    <<: *node
-    hostname: n9
-    ports:
-      - "53009:8080"
-  n10:
-    <<: *node
-    hostname: n10
-    ports:
-      - "53010:8080"
+      - "${UI_PORT:-53000}:8080"
+
+  node:
+    image: magpie:dev
+    command: ["-join", "node:7946", "-probe-interval", "500ms", "-sync-interval", "5s", "-chaos"]
+    volumes:
+      - ./nsswitch.conf:/etc/nsswitch.conf:ro
+    deploy:
+      replicas: ${NODES:-10}

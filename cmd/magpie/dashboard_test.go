@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -47,7 +48,7 @@ func TestDashboardSticksWithWorkingNode(t *testing.T) {
 	var hits []string
 	a, b := fakeNode(t, "n1", &hits), fakeNode(t, "n2", &hits)
 	d := newDashboard([]string{a.URL, b.URL})
-	d.last = 1
+	d.last = b.URL
 
 	rec := httptest.NewRecorder()
 	d.routes(http.NotFoundHandler()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cluster", nil))
@@ -63,5 +64,22 @@ func TestDashboardAllDown(t *testing.T) {
 	newDashboard([]string{down.URL}).routes(http.NotFoundHandler()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/cluster", nil))
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d", rec.Code)
+	}
+}
+
+func TestDashboardExpandsHostnames(t *testing.T) {
+	var hits []string
+	ts := fakeNode(t, "n1", &hits)
+	_, port, _ := strings.Cut(ts.URL, "127.0.0.1:")
+	d := newDashboard([]string{"http://localhost:" + port})
+
+	found := false
+	for _, u := range d.candidates() {
+		if u == ts.URL {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("candidates = %v, want %s among them", d.candidates(), ts.URL)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -19,9 +20,8 @@ import (
 )
 
 func main() {
-	host, _ := os.Hostname()
 	var (
-		id        = flag.String("id", host, "node id")
+		id        = flag.String("id", "", "node id (default: n<number> from the docker container name, else the hostname)")
 		bind      = flag.String("bind", ":7946", "udp address to listen on")
 		advertise = flag.String("advertise", "", "address other nodes use to reach this one (default: this host's ip)")
 		join      = flag.String("join", "", "comma-separated seed addresses")
@@ -29,7 +29,7 @@ func main() {
 		probe     = flag.Duration("probe-interval", time.Second, "time between probes")
 		syncEvery = flag.Duration("sync-interval", 30*time.Second, "time between full-state syncs")
 		chaos     = flag.Bool("chaos", false, "allow crashing, isolating and dropping packets through the api")
-		dashboard = flag.String("dashboard", "", "run only the ui, backed by these comma-separated node urls")
+		dashboard = flag.String("dashboard", "", "run only the ui, backed by these comma-separated node urls (hostnames are expanded to every address)")
 	)
 	flag.Parse()
 
@@ -42,6 +42,17 @@ func main() {
 		return
 	}
 
+	if *advertise == "" {
+		var err error
+		if *advertise, err = defaultAdvertise(*bind); err != nil {
+			slog.Error("exiting", "err", err)
+			os.Exit(1)
+		}
+	}
+	if *id == "" {
+		*id = defaultID(*advertise)
+	}
+
 	log := slog.New(slog.NewTextHandler(os.Stdout, nil)).With("node", *id)
 	if err := run(log, *id, *bind, *advertise, *join, *httpAddr, *probe, *syncEvery, *chaos); err != nil {
 		log.Error("exiting", "err", err)
@@ -50,12 +61,6 @@ func main() {
 }
 
 func run(log *slog.Logger, id, bind, advertise, join, httpAddr string, probe, syncEvery time.Duration, chaos bool) error {
-	if advertise == "" {
-		var err error
-		if advertise, err = defaultAdvertise(bind); err != nil {
-			return err
-		}
-	}
 	udp, err := transport.ListenUDP(bind, advertise)
 	if err != nil {
 		return err
@@ -84,7 +89,7 @@ func run(log *slog.Logger, id, bind, advertise, join, httpAddr string, probe, sy
 	}()
 
 	if join != "" {
-		go joinLoop(log, node, strings.Split(join, ","))
+		go joinLoop(log, node, strings.Split(join, ","), advertise)
 	}
 
 	api := &server{
@@ -114,15 +119,53 @@ func run(log *slog.Logger, id, bind, advertise, join, httpAddr string, probe, sy
 	return srv.Shutdown(shutdown)
 }
 
-func joinLoop(log *slog.Logger, node *swim.Node, seeds []string) {
+func joinLoop(log *slog.Logger, node *swim.Node, seeds []string, self string) {
 	for {
-		err := node.Join(seeds, 5*time.Second)
+		addrs := expandSeeds(seeds, self)
+		err := node.Join(addrs, 5*time.Second)
 		if err == nil {
-			log.Info("joined", "seeds", seeds)
+			log.Info("joined", "seeds", addrs)
 			return
 		}
-		log.Warn("join failed, retrying", "seeds", seeds, "err", err)
+		log.Warn("join failed, retrying", "seeds", addrs, "err", err)
 	}
+}
+
+func expandSeeds(seeds []string, self string) []string {
+	var out []string
+	for _, s := range seeds {
+		host, port, err := net.SplitHostPort(s)
+		if err != nil {
+			continue
+		}
+		ips, err := net.LookupHost(host)
+		if err != nil {
+			out = append(out, s)
+			continue
+		}
+		for _, ip := range ips {
+			if addr := net.JoinHostPort(ip, port); addr != self {
+				out = append(out, addr)
+			}
+		}
+	}
+	return out
+}
+
+var composeName = regexp.MustCompile(`^[^.]+-[^.]+-(\d+)$`)
+
+func defaultID(advertise string) string {
+	if host, _, err := net.SplitHostPort(advertise); err == nil {
+		names, _ := net.LookupAddr(host)
+		for _, name := range names {
+			label, _, _ := strings.Cut(name, ".")
+			if m := composeName.FindStringSubmatch(label); m != nil {
+				return "n" + m[1]
+			}
+		}
+	}
+	host, _ := os.Hostname()
+	return host
 }
 
 func defaultAdvertise(bind string) (string, error) {

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os/signal"
 	"sync"
 	"syscall"
@@ -17,7 +19,7 @@ type dashboard struct {
 	client *http.Client
 
 	mu   sync.Mutex
-	last int
+	last string
 }
 
 func newDashboard(nodes []string) *dashboard {
@@ -32,20 +34,40 @@ func (d *dashboard) routes(ui http.Handler) http.Handler {
 	return mux
 }
 
-func (d *dashboard) order() []int {
-	d.mu.Lock()
-	start := d.last
-	d.mu.Unlock()
-	out := make([]int, len(d.nodes))
-	for i := range out {
-		out[i] = (start + i) % len(d.nodes)
+func (d *dashboard) candidates() []string {
+	var urls []string
+	for _, base := range d.nodes {
+		u, err := url.Parse(base)
+		if err != nil {
+			continue
+		}
+		ips, err := net.LookupHost(u.Hostname())
+		if err != nil || net.ParseIP(u.Hostname()) != nil {
+			urls = append(urls, base)
+			continue
+		}
+		for _, ip := range ips {
+			v := *u
+			v.Host = net.JoinHostPort(ip, u.Port())
+			urls = append(urls, v.String())
+		}
 	}
-	return out
+
+	d.mu.Lock()
+	last := d.last
+	d.mu.Unlock()
+	for i, u := range urls {
+		if u == last {
+			urls[0], urls[i] = urls[i], urls[0]
+			break
+		}
+	}
+	return urls
 }
 
 func (d *dashboard) proxy(w http.ResponseWriter, r *http.Request) {
-	for _, i := range d.order() {
-		req, err := http.NewRequestWithContext(r.Context(), r.Method, d.nodes[i]+r.URL.RequestURI(), nil)
+	for _, base := range d.candidates() {
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, base+r.URL.RequestURI(), nil)
 		if err != nil {
 			continue
 		}
@@ -59,7 +81,7 @@ func (d *dashboard) proxy(w http.ResponseWriter, r *http.Request) {
 		}
 
 		d.mu.Lock()
-		d.last = i
+		d.last = base
 		d.mu.Unlock()
 
 		if ct := resp.Header.Get("Content-Type"); ct != "" {

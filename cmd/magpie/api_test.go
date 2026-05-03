@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -152,5 +153,32 @@ func TestServesUI(t *testing.T) {
 	s.routes(uiHandler()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<title>magpie</title>") {
 		t.Fatalf("status = %d", rec.Code)
+	}
+}
+
+func TestExpandSeedsSkipsSelf(t *testing.T) {
+	got := expandSeeds([]string{"127.0.0.1:7946", "127.0.0.2:7946", "bad"}, "127.0.0.1:7946")
+	if len(got) != 1 || got[0] != "127.0.0.2:7946" {
+		t.Fatalf("seeds = %v", got)
+	}
+}
+
+func TestDefaultIDFallsBackToHostname(t *testing.T) {
+	host, _ := os.Hostname()
+	if got := defaultID("192.0.2.1:7946"); got != host {
+		t.Fatalf("id = %q, want hostname %q", got, host)
+	}
+}
+
+func TestComposeNamePattern(t *testing.T) {
+	for name, want := range map[string]string{"deploy-node-3": "3", "magpie-node-12": "12", "localhost": "", "my-laptop": ""} {
+		m := composeName.FindStringSubmatch(name)
+		got := ""
+		if m != nil {
+			got = m[1]
+		}
+		if got != want {
+			t.Fatalf("%s: got %q, want %q", name, got, want)
+		}
 	}
 }
