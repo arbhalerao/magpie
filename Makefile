@@ -1,4 +1,4 @@
-.PHONY: test race lint vuln check
+.PHONY: test race lint vuln check ui
 
 test:
 	go test ./... -count=1
@@ -14,3 +14,6 @@ vuln:
 	go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
 
 check: lint race vuln
+
+ui:
+	cd ui && npm ci && npm run build

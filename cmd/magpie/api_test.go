@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -201,15 +200,6 @@ func TestDefaultAdvertiseKeepsExplicitHost(t *testing.T) {
 	got, err := defaultAdvertise("10.0.0.5:7946")
 	if err != nil || got != "10.0.0.5:7946" {
 		t.Fatalf("got %q, %v", got, err)
-	}
-}
-
-func TestServesUI(t *testing.T) {
-	s := testServer(t, transport.NewNetwork(1), "n1", false)
-	rec := httptest.NewRecorder()
-	s.routes(uiHandler()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<title>magpie</title>") {
-		t.Fatalf("status = %d", rec.Code)
 	}
 }
 

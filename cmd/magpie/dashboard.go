@@ -12,6 +12,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/arbhalerao/magpie/ui"
 )
 
 type dashboard struct {
@@ -96,7 +98,7 @@ func (d *dashboard) proxy(w http.ResponseWriter, r *http.Request) {
 }
 
 func runDashboard(log *slog.Logger, httpAddr string, nodes []string) error {
-	srv := &http.Server{Addr: httpAddr, Handler: newDashboard(nodes).routes(uiHandler()), ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: httpAddr, Handler: newDashboard(nodes).routes(ui.Handler()), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("http server", "err", err)

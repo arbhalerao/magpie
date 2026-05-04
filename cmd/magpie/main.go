@@ -17,6 +17,7 @@ import (
 
 	"github.com/arbhalerao/magpie/swim"
 	"github.com/arbhalerao/magpie/transport"
+	"github.com/arbhalerao/magpie/ui"
 )
 
 func main() {
@@ -91,7 +92,7 @@ func run(log *slog.Logger, id, bind, advertise, join, httpAddr string, probe, sy
 		peerURL: peerURLFor(httpAddr),
 		client:  &http.Client{Timeout: 2 * time.Second},
 	}
-	srv := &http.Server{Addr: httpAddr, Handler: api.routes(uiHandler()), ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: httpAddr, Handler: api.routes(ui.Handler()), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("http server", "err", err)
