@@ -30,7 +30,11 @@ Open [localhost:53000](http://localhost:53000) to watch the cluster:
 
 ![magpie ui](docs/ui.png)
 
-Each row is one node's view of everyone else. In the screenshot `n4` has just crashed, and every other node has marked it suspect. The buttons on each row crash a node, cut it off from the network for 5 seconds, make it leave, or drop some of its packets. The page comes from a separate dashboard container that isn't part of the cluster, so it keeps working whichever nodes you crash.
+Each row is one node's view of everyone else. In the screenshot `n4` has just crashed. Most nodes have marked it suspect and two have already declared it dead.
+
+The buttons on each row crash a node, cut it off from the network for 5 seconds, make it leave, or drop some of its packets. A crashed node keeps its process and API running but stops taking part in the cluster, so its row gets a Start button. Starting it again rejoins the cluster, and it clears its name with a higher incarnation.
+
+The page comes from a separate dashboard container that isn't part of the cluster, so it keeps working whichever nodes you crash.
 
 The whole cluster view is also available as JSON:
 
@@ -49,6 +53,18 @@ docker start deploy-node-5    # n5 comes back with a higher incarnation
 ```
 
 `docker compose logs -f node` shows every node's view changing as it happens.
+
+## Working on the UI
+
+The UI is React and TypeScript, in `ui/`. With the cluster running:
+
+```
+cd ui
+npm install
+npm run dev
+```
+
+The dev server proxies `/api` to the dashboard on `53000`. `make ui` builds it into `ui/dist`, which gets embedded in the Go binary.
 
 ## Tests
 
