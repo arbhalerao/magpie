@@ -117,7 +117,7 @@ func TestApplyAboutSelf(t *testing.T) {
 		{"stale suspect", 3, false, Update{State: Suspect, Incarnation: 2}, EventNone, 3},
 		{"dead at current incarnation", 3, false, Update{State: Dead, Incarnation: 3}, EventRefute, 4},
 		{"alive about self", 3, false, Update{State: Alive, Incarnation: 9}, EventNone, 3},
-		{"left about self", 3, false, Update{State: Left, Incarnation: 3}, EventNone, 3},
+		{"left from an earlier run", 3, false, Update{State: Left, Incarnation: 3}, EventRefute, 4},
 		{"suspect while leaving", 3, true, Update{State: Suspect, Incarnation: 3}, EventNone, 3},
 	}
 

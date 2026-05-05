@@ -488,3 +488,20 @@ func TestHealsAfterPartition(t *testing.T) {
 	eventually(t, 5*time.Second, func() bool { return allAgree(nodes, want) },
 		"cluster did not heal after the partition: "+disagreement(nodes, want))
 }
+
+func TestRejoinAfterLeave(t *testing.T) {
+	net := transport.NewNetwork(1)
+	nodes := newCluster(t, net, 4, testConfig)
+	nodes[3].table.Apply(Update{ID: "n3", State: Suspect, Incarnation: 0}, time.Now())
+	nodes[3].table.Apply(Update{ID: "n3", State: Suspect, Incarnation: 2}, time.Now())
+	nodes[3].Leave(time.Second)
+	eventually(t, 3*time.Second, func() bool { return allAgree(nodes[:3], map[string]State{"n3": Left}) },
+		"n3 never left")
+
+	back := startNode(t, net, "n3", testConfig)
+	if err := back.Join([]string{"n0"}, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 3*time.Second, func() bool { return allAgree(nodes[:3], map[string]State{"n3": Alive}) },
+		"n3 is still shown as left after starting again")
+}

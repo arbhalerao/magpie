@@ -107,7 +107,7 @@ func (t *Table) applySelf(u Update) (Event, Update) {
 	if me.State == Left {
 		return EventNone, Update{}
 	}
-	if u.State != Suspect && u.State != Dead {
+	if u.State == Alive {
 		return EventNone, Update{}
 	}
 	if u.Incarnation < me.Incarnation {
