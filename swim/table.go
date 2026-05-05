@@ -10,6 +10,7 @@ type Table struct {
 	mu      sync.Mutex
 	self    string
 	members map[string]*Member
+	live    int
 }
 
 func NewTable(id, addr string, now time.Time) *Table {
@@ -18,7 +19,12 @@ func NewTable(id, addr string, now time.Time) *Table {
 		members: map[string]*Member{
 			id: {ID: id, Addr: addr, State: Alive, ChangedAt: now},
 		},
+		live: 1,
 	}
+}
+
+func isLive(s State) bool {
+	return s == Alive || s == Suspect
 }
 
 func (t *Table) Self() Member {
@@ -51,13 +57,7 @@ func (t *Table) Members() []Member {
 func (t *Table) Live() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	live := 0
-	for _, m := range t.members {
-		if m.State == Alive || m.State == Suspect {
-			live++
-		}
-	}
-	return live
+	return t.live
 }
 
 func (t *Table) Reap(before time.Time) []Member {
@@ -77,6 +77,9 @@ func (t *Table) Leave(now time.Time) Update {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	me := t.members[t.self]
+	if isLive(me.State) {
+		t.live--
+	}
 	me.State = Left
 	me.ChangedAt = now
 	return Update{ID: me.ID, Addr: me.Addr, State: Left, Incarnation: me.Incarnation}
@@ -96,6 +99,7 @@ func (t *Table) Apply(u Update, now time.Time) (Event, Update) {
 			return EventNone, Update{}
 		}
 		t.members[u.ID] = &Member{ID: u.ID, Addr: u.Addr, State: Alive, Incarnation: u.Incarnation, ChangedAt: now}
+		t.live++
 		return EventJoin, u
 	}
 
@@ -106,6 +110,13 @@ func (t *Table) Apply(u Update, now time.Time) (Event, Update) {
 	ev := transition(m.State, u.State)
 	if m.State != u.State {
 		m.ChangedAt = now
+	}
+	if isLive(m.State) != isLive(u.State) {
+		if isLive(u.State) {
+			t.live++
+		} else {
+			t.live--
+		}
 	}
 	if u.State == Alive && u.Addr != "" {
 		m.Addr = u.Addr

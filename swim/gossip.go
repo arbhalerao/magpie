@@ -12,38 +12,59 @@ type queued struct {
 }
 
 type queue struct {
-	mu    sync.Mutex
-	items map[string]*queued
-	count uint64
+	mu      sync.Mutex
+	items   map[string]*queued
+	buckets [][]*queued
+	count   uint64
 }
 
 func newQueue() *queue {
 	return &queue{items: map[string]*queued{}}
 }
 
+func (q *queue) insert(it *queued) {
+	for len(q.buckets) <= it.sent {
+		q.buckets = append(q.buckets, nil)
+	}
+	b := q.buckets[it.sent]
+	i := sort.Search(len(b), func(i int) bool { return b[i].order < it.order })
+	b = append(b, nil)
+	copy(b[i+1:], b[i:])
+	b[i] = it
+	q.buckets[it.sent] = b
+}
+
+func (q *queue) remove(it *queued) {
+	b := q.buckets[it.sent]
+	i := sort.Search(len(b), func(i int) bool { return b[i].order <= it.order })
+	if i < len(b) && b[i] == it {
+		q.buckets[it.sent] = append(b[:i], b[i+1:]...)
+	}
+}
+
 func (q *queue) push(u Update) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if old, ok := q.items[u.ID]; ok {
+		q.remove(old)
+	}
 	q.count++
-	q.items[u.ID] = &queued{u: u, order: q.count}
+	it := &queued{u: u, order: q.count}
+	q.items[u.ID] = it
+	q.insert(it)
 }
 
-func (q *queue) ordered() []Update {
+func (q *queue) ordered(max int) []Update {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	items := make([]*queued, 0, len(q.items))
-	for _, it := range q.items {
-		items = append(items, it)
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].sent != items[j].sent {
-			return items[i].sent < items[j].sent
+	out := make([]Update, 0, min(max, len(q.items)))
+	for _, b := range q.buckets {
+		for _, it := range b {
+			if len(out) == max {
+				return out
+			}
+			out = append(out, it.u)
 		}
-		return items[i].order > items[j].order
-	})
-	out := make([]Update, len(items))
-	for i, it := range items {
-		out[i] = it.u
 	}
 	return out
 }
@@ -56,10 +77,13 @@ func (q *queue) markSent(us []Update, limit int) {
 		if !ok || it.u != u {
 			continue
 		}
+		q.remove(it)
 		it.sent++
 		if it.sent >= limit {
 			delete(q.items, u.ID)
+			continue
 		}
+		q.insert(it)
 	}
 }
 

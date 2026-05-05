@@ -442,7 +442,7 @@ func (n *Node) retransmitLimit() int {
 }
 
 func (n *Node) send(addr string, m Message) {
-	m.Updates = n.gossip.ordered()
+	m.Updates = n.gossip.ordered(MaxPacketSize / minUpdateSize)
 	b, packed, err := Encode(m, MaxPacketSize)
 	if err != nil {
 		return

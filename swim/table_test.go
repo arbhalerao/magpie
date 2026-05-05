@@ -1,6 +1,8 @@
 package swim
 
 import (
+	"fmt"
+	"math/rand/v2"
 	"sort"
 	"strings"
 	"testing"
@@ -264,4 +266,40 @@ func TestReap(t *testing.T) {
 	if ev != EventJoin {
 		t.Fatalf("a reaped node coming back gave %v, want join", ev)
 	}
+}
+
+func TestLiveCountMatchesRecount(t *testing.T) {
+	tbl := NewTable("self", "a", t0)
+	rng := rand.New(rand.NewPCG(3, 3))
+	for i := range 5000 {
+		id := fmt.Sprintf("m%d", rng.IntN(30))
+		tbl.Apply(Update{ID: id, State: State(rng.IntN(4)), Incarnation: uint64(rng.IntN(6))}, t0.Add(time.Duration(i)*time.Second))
+		if rng.IntN(50) == 0 {
+			tbl.Reap(t0.Add(time.Duration(i-20) * time.Second))
+		}
+
+		want := 0
+		for _, m := range tbl.Members() {
+			if m.State == Alive || m.State == Suspect {
+				want++
+			}
+		}
+		if got := tbl.Live(); got != want {
+			t.Fatalf("after %d updates Live() = %d, recount = %d", i+1, got, want)
+		}
+	}
+	tbl.Leave(t0)
+	if tbl.Live() != len(tbl.Members())-1-countNotLive(tbl) {
+		t.Fatalf("Live() wrong after leaving")
+	}
+}
+
+func countNotLive(tbl *Table) int {
+	n := 0
+	for _, m := range tbl.Members() {
+		if m.ID != "self" && m.State != Alive && m.State != Suspect {
+			n++
+		}
+	}
+	return n
 }
