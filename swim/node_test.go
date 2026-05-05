@@ -505,3 +505,31 @@ func TestRejoinAfterLeave(t *testing.T) {
 	eventually(t, 3*time.Second, func() bool { return allAgree(nodes[:3], map[string]State{"n3": Alive}) },
 		"n3 is still shown as left after starting again")
 }
+
+func TestDeadMembersAreRemoved(t *testing.T) {
+	nodes := newCluster(t, transport.NewNetwork(1), 4, func(id string) Config {
+		c := testConfig(id)
+		c.ReapAfter = 300 * time.Millisecond
+		return c
+	})
+	nodes[3].Stop()
+
+	eventually(t, 5*time.Second, func() bool {
+		for _, nd := range nodes[:3] {
+			if _, ok := nd.table.Get("n3"); ok {
+				return false
+			}
+		}
+		return true
+	}, "n3 was never removed")
+
+	removed := false
+	for _, e := range drain(nodes[0]) {
+		if e.Event == EventRemove && e.Member.ID == "n3" {
+			removed = true
+		}
+	}
+	if !removed {
+		t.Fatal("no remove event for n3")
+	}
+}

@@ -1,6 +1,7 @@
 package swim
 
 import (
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -229,5 +230,38 @@ func TestConcurrentApply(t *testing.T) {
 	}
 	for w := 0; w < 8; w++ {
 		<-done
+	}
+}
+
+func TestReap(t *testing.T) {
+	tbl := tableWith(nil)
+	tbl.members["self"].State = Left
+	tbl.members["self"].ChangedAt = t0
+	for _, m := range []*Member{
+		{ID: "old-dead", State: Dead, ChangedAt: t0},
+		{ID: "old-left", State: Left, ChangedAt: t0},
+		{ID: "new-dead", State: Dead, ChangedAt: t0.Add(time.Hour)},
+		{ID: "old-suspect", State: Suspect, ChangedAt: t0},
+		{ID: "old-alive", State: Alive, ChangedAt: t0},
+	} {
+		tbl.members[m.ID] = m
+	}
+
+	gone := tbl.Reap(t0.Add(time.Minute))
+	var ids []string
+	for _, m := range gone {
+		ids = append(ids, m.ID)
+	}
+	sort.Strings(ids)
+	if strings.Join(ids, ",") != "old-dead,old-left" {
+		t.Fatalf("reaped %v", ids)
+	}
+	if got := len(tbl.Members()); got != 4 {
+		t.Fatalf("%d members left, want 4", got)
+	}
+
+	ev, _ := tbl.Apply(Update{ID: "old-dead", State: Alive}, t0)
+	if ev != EventJoin {
+		t.Fatalf("a reaped node coming back gave %v, want join", ev)
 	}
 }

@@ -352,7 +352,8 @@ li .ev {
   color: var(--dead);
 }
 
-.ev.leave {
+.ev.leave,
+.ev.remove {
   color: var(--left);
 }
 

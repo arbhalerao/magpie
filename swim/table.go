@@ -60,6 +60,19 @@ func (t *Table) Live() int {
 	return live
 }
 
+func (t *Table) Reap(before time.Time) []Member {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var gone []Member
+	for id, m := range t.members {
+		if id != t.self && (m.State == Dead || m.State == Left) && m.ChangedAt.Before(before) {
+			gone = append(gone, *m)
+			delete(t.members, id)
+		}
+	}
+	return gone
+}
+
 func (t *Table) Leave(now time.Time) Update {
 	t.mu.Lock()
 	defer t.mu.Unlock()

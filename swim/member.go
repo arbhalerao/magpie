@@ -51,6 +51,7 @@ const (
 	EventDead
 	EventLeave
 	EventRefute
+	EventRemove
 )
 
 func (e Event) String() string {
@@ -71,6 +72,8 @@ func (e Event) String() string {
 		return "leave"
 	case EventRefute:
 		return "refute"
+	case EventRemove:
+		return "remove"
 	}
 	return "unknown"
 }

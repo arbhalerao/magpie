@@ -20,6 +20,7 @@ type Config struct {
 	SuspicionMult  int
 	RetransmitMult int
 	SyncInterval   time.Duration
+	ReapAfter      time.Duration
 }
 
 func DefaultConfig(id string) Config {
@@ -31,6 +32,7 @@ func DefaultConfig(id string) Config {
 		SuspicionMult:  4,
 		RetransmitMult: 4,
 		SyncInterval:   30 * time.Second,
+		ReapAfter:      2 * time.Minute,
 	}
 }
 
@@ -278,6 +280,28 @@ func (n *Node) probeLoop() {
 			if m, ok := n.nextTarget(); ok {
 				n.probe(m)
 			}
+			n.reap()
+		}
+	}
+}
+
+func (n *Node) reap() {
+	if n.cfg.ReapAfter <= 0 {
+		return
+	}
+	gone := n.table.Reap(time.Now().Add(-n.cfg.ReapAfter))
+	if len(gone) == 0 {
+		return
+	}
+	n.mu.Lock()
+	for _, m := range gone {
+		delete(n.synced, m.ID)
+	}
+	n.mu.Unlock()
+	for _, m := range gone {
+		select {
+		case n.events <- MemberEvent{Event: EventRemove, Member: m}:
+		default:
 		}
 	}
 }
